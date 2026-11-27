@@ -1,0 +1,64 @@
+name: JARVIS Coding Agent
+
+on:
+  workflow_dispatch:
+    inputs:
+      prompt:
+        description: "What code should JARVIS generate?"
+        required: true
+        type: string
+      file_path:
+        description: "Target file path in repo"
+        required: true
+        default: "generated/app.js"
+        type: string
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v4
+
+      - name: Generate and push code with Gemini
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GH_TOKEN: ${{ secrets.GH_PAT }}
+          TASK_PROMPT: ${{ inputs.prompt }}
+          TARGET_PATH: ${{ inputs.file_path }}
+        run: |
+          node -e '
+          (async () => {
+            const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(process.env.GEMINI_API_KEY)}`;
+            const res = await fetch(url, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                contents: [{ parts: [{ text: `You are J.A.R.V.I.S., a coding agent. Output ONLY clean code without markdown fences.\nTask: ${process.env.TASK_PROMPT}` }] }]
+              })
+            });
+            const data = await res.json();
+            let code = data?.candidates?.[0]?.content?.parts?.[0]?.text || "";
+            code = code.replace(/^```[a-zA-Z0-9_-]*\n?/, "").replace(/\n?```$/, "").trim();
+            if (!code) throw new Error("Empty response from Gemini");
+
+            const fs = require("fs");
+            const path = require("path");
+            const outPath = process.env.TARGET_PATH;
+            fs.mkdirSync(path.dirname(outPath), { recursive: true });
+            fs.writeFileSync(outPath, code + "\n");
+          })();
+          '
+
+      - name: Commit and push to GitHub
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT }}
+        run: |
+          git config user.name "jarvis-agent"
+          git config user.email "jarvis@users.noreply.github.com"
+          git add .
+          git commit -m "feat(jarvis): generate ${{ inputs.file_path }}" || echo "No changes"
+          git remote set-url origin "https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}.git"
+          git push
